@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0-rc.1 — 2027-01-01
+
+- Native Blood stdin-to-SARIF converter for observed query-v2 check/load
+  rejections and lint schema version 1.
+- Stable compiler rule IDs, severity mapping, deduplicated rule descriptors,
+  percent-encoded relative artifact paths, symbolic privacy-safe root and
+  original compiler coordinate metadata.
+- Input size/depth limits and strict refusal of inconsistent, unsupported,
+  unsafe-location or malformed reports, without partially emitted SARIF.
+- Pinned Linux x86-64 build and 46 black-box test groups per tested compiler
+  (0.0.29 and 0.0.30), with authentic diagnostics and independent Draft-04
+  validation against the OASIS SARIF 2.1.0 schema.

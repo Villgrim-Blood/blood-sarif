@@ -1,0 +1,6 @@
+Package {
+ name: "blood_sarif"
+ src: "src"
+ entry: "sarif.main"
+ caps: [.Stdio, .Env]
+}
