@@ -1,0 +1,319 @@
+namespace sarif
+
+// Decoder shapes are kept separate: lint has structured findings, while
+// check and a failed lint prerequisite have rendered diagnostic strings.
+@derive(std.Json)
+struct CheckReport {
+    route: str
+    stage: str
+    ok: bool
+    diagnostics: Vec<str>
+}
+
+@derive(std.Json)
+struct RawSpan {
+    file: str
+    line: u64
+    col: u64
+    byte_lo: u64
+    byte_hi: u64
+}
+
+@derive(std.Json)
+struct Finding {
+    rule: str
+    severity: str
+    tier: str
+    span: RawSpan
+    message: str
+}
+
+@derive(std.Json)
+struct LintReport {
+    schema_version: u64
+    count: u64
+    errors: u64
+    warnings: u64
+    advice: u64
+    findings: Vec<Finding>
+}
+
+@derive(std.Json)
+struct Message {
+    text: str
+}
+
+@derive(std.Json)
+struct Rule {
+    id: str
+    shortDescription: Message
+}
+
+@derive(std.Json)
+struct Driver {
+    name: str = "BloodSARIF"
+    semanticVersion: str = "0.1.0-rc.1"
+    informationUri: str = "https://github.com/Villgrim-Blood/blood-sarif"
+    rules: Vec<Rule>
+}
+
+@derive(std.Json)
+struct Tool {
+    driver: Driver
+}
+
+@derive(std.Json)
+struct ArtifactLocation {
+    uri: str
+    uriBaseId: str = "%SRCROOT%"
+}
+
+@derive(std.Json)
+struct Region {
+    startLine: u64
+}
+
+@derive(std.Json)
+struct PhysicalLocation {
+    artifactLocation: ArtifactLocation
+    r#region: Region
+}
+
+@derive(std.Json)
+struct Location {
+    physicalLocation: PhysicalLocation
+}
+
+@derive(std.Json)
+struct Properties {
+    bloodColumn: u64
+    bloodSource: str
+    @std.Json(omit_empty)
+    bloodTier: str = ""
+    @std.Json(omit_empty)
+    bloodByteStart: Option<u64> = .None
+    @std.Json(omit_empty)
+    bloodByteEnd: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct Result {
+    ruleId: str
+    level: str
+    message: Message
+    locations: Vec<Location>
+    properties: Properties
+}
+
+@derive(std.Json)
+struct RootDescription {
+    description: Message
+}
+
+@derive(std.Json)
+struct Roots {
+    @std.Json(rename: "%SRCROOT%")
+    sourceRoot: RootDescription
+}
+
+@derive(std.Json)
+struct Run {
+    tool: Tool
+    originalUriBaseIds: Roots
+    results: Vec<Result>
+}
+
+@derive(std.Json)
+struct Sarif {
+    @std.Json(rename: r"$schema")
+    schema: str = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
+    version: str = "2.1.0"
+    runs: Vec<Run>
+}
+
+struct Coordinates {
+    file: str
+    line: u64
+    col: u64
+    byteStart: Option<u64> = .None
+    byteEnd: Option<u64> = .None
+}
+
+fn safe_rule(rule: str) -> bool {
+    if rule.len() == 0 || rule.len() > 128 { return false }
+    for c in std.bytes.of_str(rule) {
+        if !(c >= 97 && c <= 122) && !(c >= 65 && c <= 90) && !(c >= 48 && c <= 57) && c != 95 && c != 45 {
+            return false
+        }
+    }
+    true
+}
+
+// Never invent a checkout-relative path by stripping a machine-specific prefix.
+fn relative_uri(path: str) -> Option<str> {
+    if path.len() == 0 || path.len() > 4096 || std.text.starts_with(path, "/") || std.text.contains(path, "\\") || std.text.contains(path, ":") {
+        return .None
+    }
+    for c in std.bytes.of_str(path) {
+        if c < 32 || c == 127 { return .None }
+    }
+    let parts = std.text.split(path, "/")
+    let encoded: Vec<str> = []
+    for part in parts {
+        if part == "" || part == "." || part == ".." { return .None }
+        encoded.push(std.enc.percent_encode(part, .Component))
+    }
+    .Some(std.text.join(encoded, "/"))
+}
+
+fn make_result(source: str, rule: str, level: str, message: str, tier: str, coords: Coordinates) -> Option<Result> {
+    if !safe_rule(rule) || message.len() == 0 || message.len() > 65536 || coords.line == 0 || coords.col == 0 || coords.line > 2147483647 || coords.col > 2147483647 { return .None }
+    let .Some(uri) = relative_uri(coords.file) else { return .None }
+    let id = "blood.${source}.${rule}"
+    .Some(Result {
+        ruleId: id
+        level: level.clone()
+        message: Message { text: message.clone() }
+        locations: [Location { physicalLocation: PhysicalLocation {
+            artifactLocation: ArtifactLocation { uri: uri }
+            r#region: Region { startLine: coords.line }
+        } }]
+        properties: Properties { bloodColumn: coords.col, bloodSource: source.clone(), bloodTier: tier.clone(), bloodByteStart: coords.byteStart, bloodByteEnd: coords.byteEnd }
+    })
+}
+
+fn parse_coordinates(text: str) -> Option<Coordinates> {
+    let col_part = std.text.rsplit_once(text, ":") catch { _ => return .None }
+    let line_part = std.text.rsplit_once(col_part.before, ":") catch { _ => return .None }
+    let col = std.num.parse_u64(col_part.after) catch { _ => return .None }
+    let line = std.num.parse_u64(line_part.after) catch { _ => return .None }
+    .Some(Coordinates { file: line_part.before.clone(), line, col })
+}
+
+// Extract only the documented/observed canonical rendered header and location
+// from current check reports; don't parse source excerpts or guess locations.
+fn check_result(raw: str) -> Option<Result> {
+    let lines = std.text.split(raw, "\n")
+    let header = lines.get(0) catch { _ => return .None }
+    let stage = std.text.split_once(header, "] rejected ") catch { _ => return .None }
+    if stage.before != "[load" && stage.before != "[check" { return .None }
+    let rule = std.text.split_once(stage.after, ": ") catch { _ => return .None }
+    let loc_line = lines.get(1) catch { _ => return .None }
+    let coords_text = std.text.strip_prefix(std.text.trim_start(loc_line), "--> ") catch { _ => return .None }
+    let .Some(coords) = parse_coordinates(coords_text) else { return .None }
+    // The compiler puts a location in both the header and arrow line. The
+    // arrow is authoritative. Keep message wording, omit the duplicate suffix.
+    let suffix = " at ${coords_text}"
+    let part = std.text.rsplit_once(rule.after, suffix) catch { _ => return .None }
+    if part.after != "" && !(std.text.starts_with(part.after, " (expr ") && std.text.ends_with(part.after, ")")) { return .None }
+    make_result("check", rule.before, "error", part.before, "", coords)
+}
+
+fn lint_result(f: Finding) -> Option<Result> {
+    let level = match f.severity {
+        "error" => "error"
+        "warning" => "warning"
+        "advice" => "note"
+        _ => return .None
+    }
+    if f.span.byte_lo > f.span.byte_hi { return .None }
+    make_result("lint", f.rule, level, f.message, f.tier,
+        Coordinates { file: f.span.file.clone(), line: f.span.line, col: f.span.col, byteStart: .Some(f.span.byte_lo), byteEnd: .Some(f.span.byte_hi) })
+}
+
+fn make_document(results: Vec<Result>) -> str {
+    let rules: Vec<Rule> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    for r in results {
+        if !seen.contains(r.ruleId) {
+            seen.insert(r.ruleId.clone(), true)
+            rules.push(Rule { id: r.ruleId.clone(), shortDescription: Message { text: r.ruleId.clone() } })
+        }
+    }
+    std.json.encode(Sarif {
+        runs: [Run { tool: Tool { driver: Driver { rules } }, originalUriBaseIds: Roots { sourceRoot: RootDescription { description: Message { text: "Root of analyzed checkout (absolute path intentionally omitted)" } } }, results: results.clone() }]
+    })
+}
+
+fn convert(text: str) -> Option<str> {
+    // Verify the whole JSON document (strict decoder), then distinguish the
+    // two envelopes. Never treat an unknown shape as an empty success.
+    let value = std.json.decode_value_bytes(text, 64) catch { _ => return .None }
+    if !value.is_object() { return .None }
+    let has_route = match value.get_view("route") { .Some(_) => true, .None => false }
+    let has_schema = match value.get_view("schema_version") { .Some(_) => true, .None => false }
+    if has_route == has_schema { return .None }
+    let results: Vec<Result> = []
+    if has_route {
+        let report = std.json.decode<CheckReport>(text) catch { _ => return .None }
+        if report.route != "query-v2" || (report.stage != "check" && report.stage != "load") { return .None }
+        if report.diagnostics.len() > 10000 { return .None }
+        if report.ok && report.diagnostics.len() != 0 { return .None }
+        if !report.ok && report.diagnostics.len() == 0 { return .None }
+        for raw in report.diagnostics {
+            let .Some(result) = check_result(raw) else { return .None }
+            results.push(result)
+        }
+    } else {
+        let report = std.json.decode<LintReport>(text) catch { _ => return .None }
+        if report.schema_version != 1 || report.count != report.findings.len() || report.count > 10000 { return .None }
+        let errors: u64 = 0
+        let warnings: u64 = 0
+        let advice: u64 = 0
+        for f in report.findings {
+            let .Some(result) = lint_result(f) else { return .None }
+            if f.severity == "error" { errors += 1 }
+            else if f.severity == "warning" { warnings += 1 }
+            else if f.severity == "advice" { advice += 1 }
+            results.push(result)
+        }
+        if errors != report.errors || warnings != report.warnings || advice != report.advice { return .None }
+    }
+    .Some(make_document(results))
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let arg = std.sys.Env.arg(0)
+    if match std.sys.Env.arg(1) { .Some(_) => true, .None => false } {
+        std.sys.Stdio.write_err_bytes("BloodSARIF: unexpected additional argument\n")?
+        return 2
+    }
+    match arg {
+        .Some(a) => {
+            if a == "--help" || a == "-h" {
+                std.sys.Stdio.write_out("BloodSARIF 0.1.0-rc.1\nUsage: blood-sarif < blood.json > blood.sarif\nConvert Blood 0.0.29/0.0.30 check/lint JSON to SARIF 2.1.0.\nConvert only: exit 0 on valid conversion, 2 on invalid/unsupported input.\n")?
+                return 0
+            }
+            if a == "--version" {
+                std.sys.Stdio.write_out("BloodSARIF 0.1.0-rc.1\n")?
+                return 0
+            }
+            std.sys.Stdio.write_err_bytes("BloodSARIF: unsupported argument (try --help)\n")?
+            return 2
+        }
+        .None => {}
+    }
+    let input = std.sys.Stdio.read_all_bytes(8388609) catch {
+        _ => {
+            std.sys.Stdio.write_err_bytes("BloodSARIF: input exceeds limit or cannot be read\n")?
+            return 2
+        }
+    }
+    if input.len() > 8388608 {
+        std.sys.Stdio.write_err_bytes("BloodSARIF: input exceeds 8 MiB\n")?
+        return 2
+    }
+    let text = input.to_str() catch {
+        _ => {
+            std.sys.Stdio.write_err_bytes("BloodSARIF: invalid UTF-8 input\n")?
+            return 2
+        }
+    }
+    let .Some(document) = convert(text) else {
+        std.sys.Stdio.write_err_bytes("BloodSARIF: unsupported, malformed or non-relative-location diagnostic report; retain the original JSON and see README.\n")?
+        return 2
+    }
+    std.sys.Stdio.write_out(document)?
+    std.sys.Stdio.write_out("\n")?
+    0
+}
