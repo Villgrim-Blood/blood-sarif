@@ -5,7 +5,11 @@
 - Reusable capture action using explicit trusted compiler and converter binaries.
 - Checkout-relative nested project locations; preserve the compiler status gate.
 - Genuine clean, lint and check fixtures, schema validation and manual trusted
-  GitHub Code Scanning qualification workflow; hosted ingestion pending.
+  GitHub Code Scanning qualification workflow.
+- Hosted qualification passed on main in [run 53348957924](https://github.com/Villgrim-Blood/blood-sarif/actions/runs/53348957924).
+  GitHub showed the ordinary `blood.lint.unused_local` warning at
+  `test/fixtures/code-scanning/main.blood:2`; this proves fixture ingestion
+  and source mapping, not vulnerability detection.
 
 ## 0.1.0-rc.1 — 2027-01-01
 
