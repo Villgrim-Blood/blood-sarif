@@ -1,0 +1,51 @@
+name: BloodSARIF capture
+description: Convert genuine Blood compiler diagnostics into SARIF for CI
+inputs:
+  compiler:
+    description: Trusted path to Blood executable
+    required: true
+  converter:
+    description: Trusted path to BloodSARIF executable
+    required: true
+  project-dir:
+    description: Checkout-relative project directory
+    default: '.'
+  source:
+    description: Project-relative source file
+    required: true
+  mode:
+    description: check or lint
+    default: lint
+  defer-compiler-gate:
+    description: Let caller upload before explicitly enforcing compiler status
+    default: 'false'
+outputs:
+  sarif_file:
+    description: Report path
+    value: ${{ steps.capture.outputs.sarif_file }}
+  compiler_status:
+    description: Original compiler exit status
+    value: ${{ steps.capture.outputs.compiler_status }}
+  report_ready:
+    description: Report prepared for upload
+    value: ${{ steps.capture.outputs.report_ready }}
+runs:
+  using: composite
+  steps:
+    - id: capture
+      shell: bash
+      env:
+        BLOOD_SCAN_COMPILER: ${{ inputs.compiler }}
+        BLOOD_SCAN_CONVERTER: ${{ inputs.converter }}
+        BLOOD_SCAN_PROJECT: ${{ inputs.project-dir }}
+        BLOOD_SCAN_SOURCE: ${{ inputs.source }}
+        BLOOD_SCAN_MODE: ${{ inputs.mode }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/scripts/scan-ci.py" --compiler "$BLOOD_SCAN_COMPILER" --converter "$BLOOD_SCAN_CONVERTER" --checkout "$GITHUB_WORKSPACE" --runner-temp "$RUNNER_TEMP" --project-dir "$BLOOD_SCAN_PROJECT" --source "$BLOOD_SCAN_SOURCE" --mode "$BLOOD_SCAN_MODE" --github-output "$GITHUB_OUTPUT"
+    - name: Preserve compiler gate
+      shell: bash
+      env:
+        COMPILER_STATUS: ${{ steps.capture.outputs.compiler_status }}
+        DEFER_GATE: ${{ inputs.defer-compiler-gate }}
+      run: |
+        case "$DEFER_GATE" in true) exit 0;; false) test "$COMPILER_STATUS" = 0;; *) exit 2;; esac

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — CI integration
+
+- Reusable capture action using explicit trusted compiler and converter binaries.
+- Checkout-relative nested project locations; preserve the compiler status gate.
+- Genuine clean, lint and check fixtures, schema validation and manual trusted
+  GitHub Code Scanning qualification workflow; hosted ingestion pending.
+
 ## 0.1.0-rc.1 — 2027-01-01
 
 - Native Blood stdin-to-SARIF converter for observed query-v2 check/load
