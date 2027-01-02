@@ -150,8 +150,12 @@ The repository includes a manually dispatched **qualification** workflow
 limited to its trusted main branch with a deliberately unused local
 (a normal lint warning, not a security vulnerability). See
 [GitHub upload guidance](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github)
-for plan and permission requirements. **Hosted ingestion is unverified until
-that workflow succeeds and a result is visible in Code Scanning.**
+for plan and permission requirements. **Hosted ingestion verified for the ordinary lint fixture.** The
+[main qualification run 53348957924](https://github.com/Villgrim-Blood/blood-sarif/actions/runs/53348957924)
+passed, and GitHub Code Scanning displayed rule `blood.lint.unused_local` at
+`test/fixtures/code-scanning/main.blood:2` as a BloodSARIF warning. This
+verifies diagnostic ingestion and source mapping for that fixture, not
+vulnerability detection or general GitHub integration across all projects.
 
 ## Mapping and boundaries
 
@@ -228,8 +232,11 @@ dependencies are not runtime dependencies.
 
 The RC passed **46 test groups on each compiler (92 total)** on Linux x86-64
 using Clang 19. This includes 8 genuine compiler-report groups per version,
-not just manufactured JSON. macOS/Windows, GitHub SARIF ingestion, newer
-compiler releases, and production hardening remain unverified.
+not just manufactured JSON. The current main branch also passed 8 capture
+test groups per pinned compiler (108 groups total, including the original
+46 per compiler). The hosted qualification evidence above applies only to
+the ordinary lint fixture. macOS/Windows, newer compiler releases, broader
+GitHub integration scenarios, and production hardening remain unverified.
 
 ## License & contributions
 
