@@ -99,45 +99,59 @@ different tool's rule semantics.
 
 ## CI integration
 
-Upload the resulting SARIF file as an artifact or use a SARIF-compatible
-consumer. For GitHub Code Scanning, see the official
-[upload guidance](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github).
-Build BloodSARIF before the following example steps, set both binary paths,
-and allow `security-events: write` only in an authorized upload workflow.
-The checkout should be the same repository the compiler analyzed.
+The reusable composite action captures ordinary Blood check/lint diagnostics,
+converts them with your trusted native BloodSARIF binary, and maps source
+locations from a nested project to the checkout root. It accepts explicit
+paths to already-installed, verified executables. It does not automatically
+upload findings or request additional permissions.
+
+Example in a trusted checkout job after provisioning both binaries. Pin the
+BloodSARIF action to a reviewed full commit SHA before consuming it from a
+separate repository, and pin GitHub's upload action in production too.
 
 ```yaml
-# Steps after building the compiler adapter; install paths depend on your job.
-- name: Capture Blood lint and convert
-  id: blood
-  shell: bash
-  run: |
-    set +e
-    "$BLOOD" --json lint > blood-lint.json
-    status=$?
-    set -e
-    "$BLOODSARIF" < blood-lint.json > blood-lint.sarif.tmp
-    mv blood-lint.sarif.tmp blood-lint.sarif
-    printf 'report=true\nstatus=%s\n' "$status" >> "$GITHUB_OUTPUT"
-- name: Upload SARIF
-  if: steps.blood.outputs.report == 'true'
-  uses: github/codeql-action/upload-sarif@v4
+- name: Capture genuine compiler diagnostics
+  id: capture
+  uses: ./ # BloodSARIF checkout root; use owner/repository@reviewed-SHA externally
   with:
-    sarif_file: blood-lint.sarif
+    compiler: .toolchains/0.0.30/blood
+    converter: build/blood-sarif
+    project-dir: test/fixtures/code-scanning
+    source: main.blood
+    mode: lint
+    defer-compiler-gate: 'true'
+- name: Upload SARIF (trusted upload job only)
+  if: steps.capture.outputs.report_ready == 'true'
+  uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+  with:
+    sarif_file: ${{ steps.capture.outputs.sarif_file }}
     category: blood-lint
-- name: Preserve the compiler gate
-  if: steps.blood.outputs.report == 'true'
-  run: test "${{ steps.blood.outputs.status }}" = 0
+- name: Preserve compiler gate
+  if: always() && steps.capture.outputs.report_ready == 'true'
+  shell: bash
+  env:
+    COMPILER_STATUS: ${{ steps.capture.outputs.compiler_status }}
+  run: test "$COMPILER_STATUS" = 0
 ```
 
-This illustrates the integration, not a hosted scanning service. Pin the
-reviewed upload action to its full commit SHA in your production CI, check
-repository plan and permission requirements, and do not grant upload
-permissions to untrusted fork jobs. GitHub's upload action can calculate
-fingerprints when the SARIF locations resolve; BloodSARIF does not invent
-fingerprints from incomplete diagnostic excerpts. **GitHub ingestion itself has
-not been verified for this RC;** our CI independently validates output against
-the official SARIF schema.
+Without deferral the composite action itself fails for compiler status 1.
+When explicitly deferring, the final gate is required. If conversion fails,
+the action fails and does not set report-ready outputs. Keep upload permission
+(`security-events: write`) only in an authorized trusted job, not fork PRs.
+
+The wrapper supports checkout-relative existing project/source paths,
+rejects symlinks, invalid locations and unsupported converter envelopes,
+and uses temporary runner storage. It does not run source programs, but
+compilation may involve compiler evaluation; it is not a sandbox. The
+capture size checks occur after subprocess capture and are not hard memory
+limits. Use disposable runners and no secrets for untrusted input.
+
+The repository includes a manually dispatched **qualification** workflow
+limited to its trusted main branch with a deliberately unused local
+(a normal lint warning, not a security vulnerability). See
+[GitHub upload guidance](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github)
+for plan and permission requirements. **Hosted ingestion is unverified until
+that workflow succeeds and a result is visible in Code Scanning.**
 
 ## Mapping and boundaries
 

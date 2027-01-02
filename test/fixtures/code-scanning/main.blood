@@ -1,0 +1,2 @@
+namespace main
+pub fn named() -> u32 { let y: u32 = 2; 3 }
