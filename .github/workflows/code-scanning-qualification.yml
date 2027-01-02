@@ -1,0 +1,52 @@
+name: BloodSARIF Code Scanning qualification
+on: workflow_dispatch
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  qualification:
+    if: github.repository == 'Villgrim-Blood/blood-sarif' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang-19 lld-19 python3-jsonschema
+      - run: bash scripts/bootstrap-linux.sh 0.0.30
+      - run: bash scripts/build.sh
+        env:
+          BLOOD_BIN: ${{ github.workspace }}/.toolchains/0.0.30/blood
+          BLOOD_CC: /usr/bin/clang-19
+      - run: bash scripts/fetch-schema.sh
+      - uses: ./
+        id: capture
+        with:
+          compiler: .toolchains/0.0.30/blood
+          converter: build/blood-sarif
+          project-dir: test/fixtures/code-scanning
+          source: main.blood
+          mode: lint
+          defer-compiler-gate: 'true'
+      - name: Verify known fixture diagnostic
+        env:
+          SARIF_FILE: ${{ steps.capture.outputs.sarif_file }}
+          COMPILER_STATUS: ${{ steps.capture.outputs.compiler_status }}
+        run: |
+          test "$COMPILER_STATUS" = 1
+          /usr/bin/python3 - <<'PYTHON'
+          import os, json, jsonschema
+          with open("build/sarif-schema.json") as f: schema = json.load(f)
+          with open(os.environ["SARIF_FILE"]) as f: doc = json.load(f)
+          jsonschema.Draft4Validator(schema).validate(doc)
+          result, = doc["runs"][0]["results"]
+          assert result["ruleId"] == "blood.lint.unused_local"
+          assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "test/fixtures/code-scanning/main.blood"
+          PYTHON
+      - name: Upload ordinary lint diagnostic
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          sarif_file: ${{ steps.capture.outputs.sarif_file }}
+          checkout_path: ${{ github.workspace }}
+          category: bloodsarif-qualification
+          wait-for-processing: true

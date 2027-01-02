@@ -21,3 +21,31 @@ jobs:
           BLOOD_CC: /usr/bin/clang-19
       - run: bash scripts/fetch-schema.sh
       - run: /usr/bin/python3 test/test.py --compiler ".toolchains/${{ matrix.blood }}/blood" --converter build/blood-sarif --schema build/sarif-schema.json
+      - run: /usr/bin/python3 test/test_ci.py --compiler ".toolchains/${{ matrix.blood }}/blood" --converter build/blood-sarif --schema build/sarif-schema.json
+      - name: Capture genuine nested lint report with local action
+        id: capture
+        uses: ./
+        with:
+          compiler: .toolchains/${{ matrix.blood }}/blood
+          converter: build/blood-sarif
+          project-dir: test/fixtures/code-scanning
+          source: main.blood
+          mode: lint
+          defer-compiler-gate: 'true'
+      - name: Validate action outputs and schema
+        env:
+          SARIF_FILE: ${{ steps.capture.outputs.sarif_file }}
+          COMPILER_STATUS: ${{ steps.capture.outputs.compiler_status }}
+          REPORT_READY: ${{ steps.capture.outputs.report_ready }}
+        run: |
+          test "$COMPILER_STATUS" = 1
+          test "$REPORT_READY" = true
+          /usr/bin/python3 - <<'PYTHON'
+          import json, jsonschema, os
+          with open("build/sarif-schema.json") as f: schema = json.load(f)
+          with open(os.environ["SARIF_FILE"]) as f: doc = json.load(f)
+          jsonschema.Draft4Validator(schema).validate(doc)
+          result, = doc["runs"][0]["results"]
+          assert result["ruleId"] == "blood.lint.unused_local"
+          assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "test/fixtures/code-scanning/main.blood"
+          PYTHON
